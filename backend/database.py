@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import json
 import os
-import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-DB_PATH = Path(os.getenv("RESUME_ANALYZER_DB", Path(__file__).with_name("resume_analyzer.db")))
+DB_PATH = Path(
+    os.getenv("RESUME_ANALYZER_DB", Path(__file__).with_name("resume_analyzer.db"))
+)
 
 
 def _connect() -> sqlite3.Connection:
@@ -22,9 +24,9 @@ def init_db() -> None:
     with closing(_connect()) as db:
         db.executescript(
             """
-            CREATE TABLE IF NOT EXISTS analyses (
+            CREATE TABLE IF NOT EXISTS reports (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                email TEXT NOT NULL,
+                owner TEXT NOT NULL,
                 mode TEXT NOT NULL CHECK(mode IN ('targeted', 'general')),
                 filename TEXT NOT NULL,
                 job_title TEXT,
@@ -32,53 +34,60 @@ def init_db() -> None:
                 report_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_analyses_email_created
-              ON analyses(email, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_reports_owner_created
+              ON reports(owner, created_at DESC);
             """
         )
         db.commit()
 
 
-def save_analysis(*, email: str, mode: str, filename: str, job_title: str | None,
-                  score: int, report_json: str) -> int:
-    created_at = datetime.now(timezone.utc).isoformat()
+def save_analysis(
+    *,
+    owner: str,
+    mode: str,
+    filename: str,
+    job_title: str | None,
+    score: int,
+    report_json: str,
+) -> int:
+    created_at = datetime.now(UTC).isoformat()
     with closing(_connect()) as db:
         cursor = db.execute(
-            """INSERT INTO analyses
-               (email, mode, filename, job_title, score, report_json, created_at)
+            """INSERT INTO reports
+               (owner, mode, filename, job_title, score, report_json, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (email.lower().strip(), mode, filename, job_title, score, report_json, created_at),
+            (owner, mode, filename, job_title, score, report_json, created_at),
         )
         db.commit()
         return int(cursor.lastrowid)
 
 
-def list_analyses(email: str, limit: int = 20) -> list[dict[str, Any]]:
+def list_analyses(owner: str, limit: int = 20) -> list[dict[str, Any]]:
     with closing(_connect()) as db:
         rows = db.execute(
             """SELECT id, mode, filename, job_title, score, created_at
-               FROM analyses WHERE email = ? ORDER BY created_at DESC LIMIT ?""",
-            (email.lower().strip(), min(max(limit, 1), 100)),
+               FROM reports WHERE owner = ? ORDER BY created_at DESC LIMIT ?""",
+            (owner, min(max(limit, 1), 100)),
         ).fetchall()
         return [dict(row) for row in rows]
 
 
-def get_analysis(analysis_id: int, email: str) -> dict[str, Any] | None:
+def get_analysis(analysis_id: int, owner: str) -> dict[str, Any] | None:
     with closing(_connect()) as db:
         row = db.execute(
-            "SELECT * FROM analyses WHERE id = ? AND email = ?",
-            (analysis_id, email.lower().strip()),
+            "SELECT * FROM reports WHERE id = ? AND owner = ?",
+            (analysis_id, owner),
         ).fetchone()
         if not row:
             return None
         result = dict(row)
-        import json
+        result.pop("owner")
         result["report"] = json.loads(result.pop("report_json"))
         return result
 
 
-def score_history(email: str) -> list[dict[str, Any]]:
+def score_history(owner: str) -> list[dict[str, Any]]:
     return [
         {"date": item["created_at"], "score": item["score"], "mode": item["mode"]}
-        for item in reversed(list_analyses(email, 100))
+        for item in reversed(list_analyses(owner, 100))
     ]
