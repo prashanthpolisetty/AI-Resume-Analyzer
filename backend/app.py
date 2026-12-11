@@ -2,23 +2,35 @@ from __future__ import annotations
 
 import json
 import os
-import re
-import tempfile
+from contextlib import asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import AliasChoices, BaseModel, Field
 
-from analyzer import analyze_resume, boost_project, buzzword_report, skill_proof
-from database import get_analysis, init_db, list_analyses, save_analysis, score_history
-from utils.file_loader import extract_resume_text
+from .analyzer import analyze_resume, boost_project, buzzword_report, skill_proof
+from .coaching import CoachingUnavailable, coach
+from .database import get_analysis, init_db, list_analyses, save_analysis, score_history
+from .utils.file_loader import extract_resume_text
 
-app = FastAPI(title="Student Resume Analyzer", version="2.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(lifespan=lifespan, title="Student Resume Analyzer", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173").split(","),
-    allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+    allow_origins=os.getenv(
+        "CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173"
+    ).split(","),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
@@ -38,41 +50,49 @@ class BuzzwordRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     resume: str = Field(min_length=20, max_length=100000)
-    job_description: str | None = Field(default=None, max_length=30000)
+    job_description: str | None = Field(
+        default=None,
+        max_length=30000,
+        validation_alias=AliasChoices("job_description", "jd"),
+    )
+    use_ai: bool = False
     user_input: str = Field(min_length=1, max_length=2000)
-    chat_history: list[dict[str, str]] = Field(default_factory=list, max_length=20)
+    chat_history: list[dict[str, str]] | str = Field(default_factory=list)
 
 
-def _validate_email(email: str) -> str:
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-        raise HTTPException(status_code=422, detail="A valid email address is required.")
-    return email.lower().strip()
+def history_id(key: str) -> str:
+    if len(key) < 32 or len(key) > 128:
+        raise HTTPException(400, "Use a random history key with 32 to 128 characters.")
+    return sha256(key.encode()).hexdigest()
 
 
-async def _read_resume(upload: UploadFile) -> tuple[str, str]:
-    suffix = Path(upload.filename or "resume.txt").suffix.lower()
+def _read_resume(upload: UploadFile) -> tuple[str, str]:
+    filename = Path((upload.filename or "resume").replace(chr(92), "/")).name
+    suffix = Path(filename).suffix.lower()
     if suffix not in {".pdf", ".docx", ".txt"}:
-        raise HTTPException(status_code=415, detail="Only PDF, DOCX, and TXT resumes are supported.")
-    data = await upload.read()
-    if len(data) > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Resume must be smaller than 10 MB.")
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as temporary:
-        temporary.write(data)
-        path = temporary.name
+        raise HTTPException(415, "Upload a PDF, DOCX or UTF-8 TXT file.")
+    limit = 10 * 1024 * 1024
+    data = upload.file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(413, "Resume exceeds 10 MiB.")
     try:
-        text = extract_resume_text(path)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    finally:
-        Path(path).unlink(missing_ok=True)
-    if len(text.strip()) < 30:
-        raise HTTPException(status_code=422, detail="We could not find enough readable text in that file.")
-    return text, Path(upload.filename or "resume").name
+        text = extract_resume_text(data, suffix)
+    except Exception as exc:
+        raise HTTPException(
+            422, "Cannot read this file. Try an unlocked PDF, DOCX or UTF-8 TXT."
+        ) from exc
+    if not 30 <= len(text) <= 100000:
+        raise HTTPException(
+            422, "Provide 30 to 100,000 readable characters. Scanned images need OCR."
+        )
+    return text, filename
 
 
-@app.on_event("startup")
-def startup() -> None:
-    init_db()
+def coaching(task, **context):
+    try:
+        return coach(task, **context)
+    except CoachingUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @app.get("/health")
@@ -81,24 +101,39 @@ def health() -> dict[str, str]:
 
 
 @app.post("/analyze")
-async def analyze(
-    resume_file: UploadFile = File(...),
-    email: EmailStr = Form(...),
-    jd: str = Form(default=""),
-    job_title: str = Form(default=""),
+def analyze(
+    resume_file: UploadFile,
+    jd: str = Form("", max_length=30000),
+    job_title: str = Form("", max_length=120),
+    use_ai: bool = Form(False),
+    x_history_key: str | None = Header(None),
 ) -> dict:
-    text, filename = await _read_resume(resume_file)
-    report = analyze_resume(text, jd or None, job_title or None)
+    owner = history_id(x_history_key) if x_history_key is not None else None
+    text, filename = _read_resume(resume_file)
+    report = analyze_resume(text, jd.strip(), job_title.strip() or None)
     report["filename"] = filename
-    report["email"] = str(email)
-    analysis_id = save_analysis(email=str(email), mode=report["mode"], filename=filename, job_title=job_title or None, score=report["score"], report_json=json.dumps(report))
-    report["analysis_id"] = analysis_id
+    if use_ai:
+        report["coaching"] = coaching(
+            "Give three concise resume edits based on the report. Explain the evidence for each. Do not change the score.",
+            resume=text,
+            jd=jd,
+            report=report,
+        )
+    if owner:
+        report["analysis_id"] = save_analysis(
+            owner=owner,
+            mode=report["mode"],
+            filename=filename,
+            job_title=report["job_title"],
+            score=report["score"],
+            report_json=json.dumps(report),
+        )
     return report
 
 
 @app.post("/debug-text")
-async def debug_text(resume_file: UploadFile = File(...)) -> dict:
-    text, filename = await _read_resume(resume_file)
+def debug_text(resume_file: UploadFile) -> dict:
+    text, filename = _read_resume(resume_file)
     return {"filename": filename, "characters": len(text), "text": text}
 
 
@@ -117,27 +152,41 @@ def check_buzzwords(request: BuzzwordRequest) -> dict:
     return {"matches": buzzword_report(request.resume_text)}
 
 
-@app.get("/history/{email}")
-def history(email: str) -> dict:
-    email = _validate_email(email)
-    return {"email": email, "analyses": list_analyses(email), "score_history": score_history(email)}
+@app.get("/history")
+def history(x_history_key: str = Header(...)) -> dict:
+    owner = history_id(x_history_key)
+    return {"analyses": list_analyses(owner), "score_history": score_history(owner)}
 
 
-@app.get("/history/{email}/{analysis_id}")
-def report_history(email: str, analysis_id: int) -> dict:
-    report = get_analysis(analysis_id, _validate_email(email))
+@app.get("/history/{analysis_id}")
+def report_history(analysis_id: int, x_history_key: str = Header(...)) -> dict:
+    report = get_analysis(analysis_id, history_id(x_history_key))
     if not report:
-        raise HTTPException(status_code=404, detail="Analysis not found.")
+        raise HTTPException(404, "Analysis not found.")
     return report
 
 
 @app.post("/interview-chat")
 def interview_chat(request: ChatRequest) -> dict:
     focus = "the target role" if request.job_description else "your resume"
-    previous = len(request.chat_history)
+    previous = (
+        len(request.chat_history)
+        if isinstance(request.chat_history, list)
+        else int(bool(request.chat_history))
+    )
     question = (
         f"Based on {focus}, tell me about a project where you used one of these skills: "
-        f"{', '.join(analyze_resume(request.resume).get('strengths', [])[:4]) or 'a key skill'}.")
+        f"{', '.join(analyze_resume(request.resume).get('strengths', [])[:4]) or 'a key skill'}."
+    )
     if previous:
         question = "Thanks. Can you quantify the result of that work and explain what you personally owned?"
-    return {"message": question, "question_number": previous + 1, "suggested_follow_up": "Use the STAR structure: situation, task, action, result."}
+    if request.use_ai:
+        question = coaching(
+            "Ask exactly one relevant technical interview question based on the last reply and the supplied experience.",
+            **request.model_dump(),
+        )
+    return {
+        "message": question,
+        "question_number": previous + 1,
+        "suggested_follow_up": "Use the STAR structure: situation, task, action, result.",
+    }

@@ -1,15 +1,5 @@
-# Frontend
+# Resumate web app
 
-This directory contains the Vite + React frontend for the Student Resume Analyzer.
+See the [project setup guide](../README.md#quick-start) for the API and example files.
 
-## Run
-
-```bash
-npm install
-cp .env.example .env
-npm run dev
-```
-
-The frontend expects the API at `http://localhost:8000` by default. Set `VITE_API_URL` in `.env` to use another backend URL.
-
-The UI includes targeted and general analysis modes, saved-report history, score visualization, ATS text checking, project bullet boosting, skill proof validation, buzzword detection, and responsive layouts for mobile screens.
+Use Node.js 24. In this directory run `npm ci`, then `npm run dev -- --host 127.0.0.1`. Use `npm run build` for production assets. The default API is http://127.0.0.1:8000. Copy .env.example to .env to override VITE_API_URL. Never put Gemini credentials in frontend variables.

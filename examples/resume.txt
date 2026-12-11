@@ -1,0 +1,8 @@
+Asha Rao
+Education
+B.Tech Computer Science, 2027
+Skills
+Python, FastAPI, SQL, Git
+Projects
+Built a Python API with FastAPI to search 500 records.
+Reduced response time by 25% by indexing SQL queries.
