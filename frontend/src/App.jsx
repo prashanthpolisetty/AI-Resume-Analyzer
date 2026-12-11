@@ -16,7 +16,10 @@ import {
 } from "lucide-react";
 import "./styles.css";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+const demo = import.meta.env.VITE_DEMO === "true";
+const API_URL = demo
+  ? ""
+  : import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
 
 function historyHeaders(create = false) {
   let key = localStorage.getItem("resumate-history");
@@ -156,7 +159,7 @@ function App() {
         </a>
         <nav>
           <a href="#tools">Tools</a>
-          <a href="#history">History</a>
+          {!demo && <a href="#history">History</a>}
         </nav>
         <button
           className="ghost-button"
@@ -183,10 +186,12 @@ function App() {
               <CheckCircle2 size={17} /> Practical feedback
             </span>
             <span>
-              <CheckCircle2 size={17} /> Local scoring
+              <CheckCircle2 size={17} />{" "}
+              {demo ? "Rule-based scoring" : "Local scoring"}
             </span>
             <span>
-              <CheckCircle2 size={17} /> Track progress
+              <CheckCircle2 size={17} />{" "}
+              {demo ? "No saved reports" : "Track progress"}
             </span>
           </div>
         </section>
@@ -235,23 +240,32 @@ function App() {
                   onChange={(e) => setFile(e.target.files?.[0])}
                 />
               </label>
-              <label className="preferences">
-                <input
-                  type="checkbox"
-                  checked={save}
-                  onChange={(e) => setSave(e.target.checked)}
-                />{" "}
-                Save report on the server for this browser
-              </label>
-              <label className="preferences">
-                <input
-                  type="checkbox"
-                  checked={useAI}
-                  onChange={(e) => setUseAI(e.target.checked)}
-                />{" "}
-                Ask Gemini for edits. Sends resume text, job details and report
-                to Google.
-              </label>
+              {demo ? (
+                <p>
+                  Free demo. Files are processed on the server. Use a sample or
+                  remove private details before uploading.
+                </p>
+              ) : (
+                <>
+                  <label className="preferences">
+                    <input
+                      type="checkbox"
+                      checked={save}
+                      onChange={(e) => setSave(e.target.checked)}
+                    />{" "}
+                    Save report on the server for this browser
+                  </label>
+                  <label className="preferences">
+                    <input
+                      type="checkbox"
+                      checked={useAI}
+                      onChange={(e) => setUseAI(e.target.checked)}
+                    />{" "}
+                    Ask Gemini for edits. Sends resume text, job details and
+                    report to Google.
+                  </label>
+                </>
+              )}
               {mode === "targeted" && (
                 <>
                   <label>
@@ -389,53 +403,55 @@ function App() {
           </div>
         </section>
 
-        <section id="history" className="history-section">
-          <div className="section-intro">
-            <span className="eyebrow">Your progress</span>
-            <h2>Keep getting better.</h2>
-            <p>See reports saved with this browser’s history key.</p>
-          </div>
-          <div className="history-card">
-            <div className="history-search">
-              <button
-                className="secondary-button"
-                onClick={() => loadHistory()}
-              >
-                View history <History size={16} />
-              </button>
+        {!demo && (
+          <section id="history" className="history-section">
+            <div className="section-intro">
+              <span className="eyebrow">Your progress</span>
+              <h2>Keep getting better.</h2>
+              <p>See reports saved with this browser’s history key.</p>
             </div>
-            {history?.analyses?.length ? (
-              <div className="history-list">
-                {history.analyses.map((item) => (
-                  <div className="history-row" key={item.id}>
-                    <div>
-                      <strong>
-                        {item.job_title ||
-                          (item.mode === "targeted"
-                            ? "Targeted analysis"
-                            : "General health check")}
-                      </strong>
-                      <small>
-                        {new Date(item.created_at).toLocaleDateString()} ·{" "}
-                        {item.filename}
-                      </small>
+            <div className="history-card">
+              <div className="history-search">
+                <button
+                  className="secondary-button"
+                  onClick={() => loadHistory()}
+                >
+                  View history <History size={16} />
+                </button>
+              </div>
+              {history?.analyses?.length ? (
+                <div className="history-list">
+                  {history.analyses.map((item) => (
+                    <div className="history-row" key={item.id}>
+                      <div>
+                        <strong>
+                          {item.job_title ||
+                            (item.mode === "targeted"
+                              ? "Targeted analysis"
+                              : "General health check")}
+                        </strong>
+                        <small>
+                          {new Date(item.created_at).toLocaleDateString()} ·{" "}
+                          {item.filename}
+                        </small>
+                      </div>
+                      <b className={item.score >= 75 ? "green" : ""}>
+                        {item.score}/100
+                      </b>
                     </div>
-                    <b className={item.score >= 75 ? "green" : ""}>
-                      {item.score}/100
-                    </b>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="history-empty">
-                <History size={22} />
-                <span>
-                  {history?.error || "Your saved reports will show up here."}
-                </span>
-              </div>
-            )}
-          </div>
-        </section>
+                  ))}
+                </div>
+              ) : (
+                <div className="history-empty">
+                  <History size={22} />
+                  <span>
+                    {history?.error || "Your saved reports will show up here."}
+                  </span>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
       </main>
 
       <footer>
