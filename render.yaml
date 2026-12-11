@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: resumate-prashanth
+    runtime: python
+    plan: free
+    branch: deploy/render-free
+    buildCommand: pip install -r backend/requirements.txt && cd frontend && npm ci && VITE_DEMO=true npm run build
+    startCommand: python -m uvicorn backend.demo:app --host 0.0.0.0 --port $PORT --limit-concurrency 12
+    healthCheckPath: /health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.10"
+      - key: NODE_VERSION
+        value: "24.14.0"
