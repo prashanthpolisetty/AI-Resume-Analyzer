@@ -9,3 +9,10 @@ node_modules/
 
 # system
 .DS_Store
+.venv/
+*.db
+*.db-*
+*.sqlite*
+dist/
+temp/
+.ruff_cache/
